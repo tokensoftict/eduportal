@@ -2,13 +2,16 @@
 
 use App\Classes\PaystackRepository;
 use App\Classes\Settings;
+use App\Mail\StudentAdmissionEmail;
+use App\Models\User;
 use Livewire\Attributes\On;
 use Livewire\Volt\Component;
 use Livewire\Attributes\Layout;
 use App\Models\Student;
 use App\Models\Transaction;
 
-new #[Layout('admin.app')]class extends Component {
+new #[Layout('admin.app')]
+class extends Component {
     public string $name = "";
     public $general_subject = null;
     public Student $student;
@@ -18,7 +21,7 @@ new #[Layout('admin.app')]class extends Component {
     public function mount()
     {
         $this->transactions = Transaction::query()
-            ->whereIn('paymentable_type', ['Application fee'])
+            ->whereIn('paymentable_type', ['Application fee', 'Acceptance fee'])
             ->where('transactionable_type', Student::class)
             ->where('transactionable_id', $this->student->id)
             ->where('status', 0)
@@ -33,18 +36,50 @@ new #[Layout('admin.app')]class extends Component {
         $confirm = PaystackRepository::validatePayStackPayment($ref, $this->paymentData['private_key']);
         if ($confirm["status"] === true) {
             $txn = Transaction::where('transactionId', $ref)->first();
-            $txn->status = 1;
-            $txn->save();
-            $this->student->status = true;
-            $this->student->application_fee_transaction_id = $txn->id;
-            $this->student->save();
+            if ($txn->paymentable_type == "Acceptance fee") {
+                $txn->status = 4;
+                $txn->save();
+                $student = $this->student;
+                $student->status = 4;
+                $student->acceptance_fee_transaction_id = $txn->id;
+                $student->save();
+
+                $password = Settings::generatePassword(trim(str_replace(' ', '', $student->name)));
+                $application_number = Settings::generationNumber($student->id);
+                $user = new User();
+                $user->name = $student->name;
+                $user->email = $student->email;
+                $user->student_id = $student->id;
+                $user->application_number = $application_number;
+                $user->email_verified_at = now();
+                $user->password = $password;
+
+                $data = [
+                    'title' => 'Your Portal Login Details',
+                    'body' => 'Dear <strong>' . $user->name . '</strong>,' .
+                        '<p>We are thrilled to welcome you to ' . app(Settings::class)->get('name') . '! Your admission process is now complete, and you can access your student portal to manage your academic journey.</p> <p>Below are your login details:</p><br/>' .
+                        '<ul><li><strong>Portal URL:</strong><a href="' . route('portal.index') . '">' . route('portal.index') . '</a></li><li><strong>Application Number:</strong> ' . $application_number . '</li><li><strong>Password:</strong> ' . $password . '</li></ul>' .
+                        '<p>To access the portal:</p> <ol> <li>Visit the portal using the provided URL.</li> <li>Log in with your username and temporary password.</li> <li>Change your password immediately to ensure the security of your account.</li> </ol> <p>If you encounter any issues while logging in or have questions, please contact our support team.<br/><br/>' .
+                        'Warm regards,'
+                ];
+
+                $user->save();
+                Mail::to($user->email)->send(new StudentAdmissionEmail($data));
+
+            } else {
+                $txn->status = 1;
+                $txn->save();
+                $this->student->status = true;
+                $this->student->application_fee_transaction_id = $txn->id;
+                $this->student->save();
+            }
 
             $this->js("alert('Transaction updated successful!');  window.location.reload();");
         } else {
-            $this->js("alert('Transaction failed - reason ".$confirm['message']['data']['status']."!')");
+            $this->js("alert('Transaction failed - reason " . $confirm['message']['data']['status'] . "!')");
         }
     }
-    }
+}
 ?>
 @section('content_header')
     <h1>Paystack Transaction List</h1>
